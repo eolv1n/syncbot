@@ -66,6 +66,7 @@ deploy/
 ```bash
 python -m app initial-sync
 python -m app sync-downloads-cache
+python -m app sync-downloads-cache --max-pages 3
 python -m app sync-track-ids <SPOTIFY_TRACK_ID> [SPOTIFY_TRACK_ID...]
 python -m app full-sync
 python -m app fresh-sync
@@ -80,11 +81,13 @@ python -m app mark-old-waitlist-manual-review --older-than-days 365
 `fresh-sync`, `daily-sync`, and `dry-run` process fresh tracks. On the very first run without a saved cursor they use the recent window from `SPOTIFY_RECENT_DAYS_ON_FIRST_SYNC`. Use `full-sync` for a full historical pass.
 
 Recommended flow:
-- `sync-downloads-cache` builds a local cache of all Soundeo downloaded tracks
+- `sync-downloads-cache` builds a local cache of all Soundeo downloaded tracks and replaces the local cache with a full Soundeo scan
+- `sync-downloads-cache --max-pages 3` scans only the first Soundeo downloads pages and upserts them into the existing cache
 - `refresh-spotify-metadata` refreshes local Spotify track metadata, including release dates, without opening Soundeo or applying actions
 - `sync-track-ids` checks only explicit Spotify liked track ids and does not move the daily cursor
 - `fresh-sync` checks only fresh Spotify likes since the last daily cursor and does not retry waitlist
-- `daily-sync` retries due waitlist entries first, then checks fresh Spotify likes against the cache
+- `daily-sync` checks only fresh Spotify likes since the last daily cursor
+- `retry-waitlist` retries due active waitlist entries as a separate manual process
 - `manual_review` waitlist entries are excluded from automatic retry and are intended for human review
 - if already downloaded, it skips
 - if found and downloadable on Soundeo, it stars
@@ -100,11 +103,12 @@ python -m app mark-old-waitlist-manual-review --older-than-days 365
 python -m app mark-old-waitlist-manual-review --older-than-days 365 --apply
 ```
 
-The apply command does not delete tracks. It marks active old waitlist rows as `manual_review`, so normal `daily-sync` stops retrying them every run while preserving them for a selective review UI or manual investigation.
+The apply command does not delete tracks. It marks active old waitlist rows as `manual_review`, so `retry-waitlist` stops retrying them while preserving them for a selective review UI or manual investigation.
 
 Suggested first real run:
 - `sync-downloads-cache` once to cache the whole Soundeo downloads history
 - `daily-sync` for normal day-to-day usage
+- `sync-downloads-cache --max-pages 3` only when you want to refresh the newest Soundeo downloads pages without a full historical scan
 - `full-sync` only as a separate long-running historical backfill
 
 Important matching rules:
@@ -192,6 +196,7 @@ Manual runs:
 ```bash
 docker compose run --rm app python -m app initial-sync
 docker compose run --rm app python -m app sync-downloads-cache
+docker compose run --rm app python -m app sync-downloads-cache --max-pages 3
 docker compose run --rm app python -m app sync-track-ids <SPOTIFY_TRACK_ID> [SPOTIFY_TRACK_ID...]
 docker compose run --rm app python -m app full-sync
 docker compose run --rm app python -m app fresh-sync

@@ -23,10 +23,17 @@ def build_parser() -> argparse.ArgumentParser:
         "daily-sync",
         "retry-waitlist",
         "dry-run",
-        "sync-downloads-cache",
         "refresh-spotify-metadata",
     ):
         subparsers.add_parser(command)
+
+    downloads_cache_parser = subparsers.add_parser("sync-downloads-cache")
+    downloads_cache_parser.add_argument(
+        "--max-pages",
+        type=int,
+        default=None,
+        help="Limit Soundeo downloads cache refresh to the first N pages and upsert them instead of replacing the cache.",
+    )
 
     sync_track_ids_parser = subparsers.add_parser("sync-track-ids")
     sync_track_ids_parser.add_argument("spotify_track_ids", nargs="+")
@@ -142,4 +149,8 @@ def main(argv: list[str] | None = None) -> int:
         return flow.exchange_code(args.code)
 
     runner = SyncRunner(settings=settings)
+    if args.command == "sync-downloads-cache":
+        if args.max_pages is not None and args.max_pages < 1:
+            parser.error("--max-pages must be greater than zero")
+        return runner.run(args.command, downloads_cache_max_pages=args.max_pages)
     return runner.run(args.command)

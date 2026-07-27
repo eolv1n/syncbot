@@ -39,38 +39,27 @@ class RunnerTests(unittest.TestCase):
             runner = SyncRunner(settings)
         return settings, runner
 
-    def test_daily_sync_retries_waitlist_before_fresh_tracks_without_duplicates(self) -> None:
+    def test_daily_sync_processes_only_fresh_tracks(self) -> None:
         with TemporaryDirectory() as tmpdir:
             settings, runner = self._make_runner(tmpdir)
 
-            due_track = make_track("due-track", 1)
             fresh_track = make_track("fresh-track", 2)
             runner.repository.get_waitlist_tracks_due = MagicMock(return_value=["due-track"])
             runner.repository.set_state = MagicMock()
             runner.repository.export_summary = MagicMock(return_value=settings.reports_dir / "summary.json")
             runner.soundeo.close = MagicMock()
             runner._refresh_recent_downloads_cache = MagicMock(return_value=0)  # type: ignore[method-assign]
-            runner.spotify.get_liked_tracks = MagicMock(side_effect=[[due_track, fresh_track], [due_track, fresh_track]])
-
-            processed_batches: list[list[str]] = []
-
-            def fake_run_tracks(tracks: list[SpotifyTrack], summary) -> None:
-                processed_batches.append([track.spotify_track_id for track in tracks])
-
-            runner._run_tracks = fake_run_tracks  # type: ignore[method-assign]
+            runner.spotify.get_liked_tracks = MagicMock(return_value=[fresh_track])
+            runner._run_tracks = MagicMock()  # type: ignore[method-assign]
             runner._daily_after = MagicMock(return_value=datetime(2025, 12, 31, tzinfo=UTC))
 
             exit_code = runner.run("daily-sync")
 
             self.assertEqual(exit_code, 0)
             runner._refresh_recent_downloads_cache.assert_called_once()
-            self.assertEqual(processed_batches, [["due-track"], ["fresh-track"]])
-            self.assertEqual(runner.spotify.get_liked_tracks.call_count, 2)
-            self.assertIsNone(runner.spotify.get_liked_tracks.call_args_list[0].kwargs.get("after"))
-            self.assertEqual(
-                runner.spotify.get_liked_tracks.call_args_list[1].kwargs.get("after"),
-                datetime(2025, 12, 31, tzinfo=UTC),
-            )
+            runner.repository.get_waitlist_tracks_due.assert_not_called()
+            runner.spotify.get_liked_tracks.assert_called_once_with(after=datetime(2025, 12, 31, tzinfo=UTC))
+            self.assertEqual(runner._run_tracks.call_args.args[0], [fresh_track])
 
     def test_fresh_sync_skips_waitlist_retry(self) -> None:
         with TemporaryDirectory() as tmpdir:
@@ -131,6 +120,56 @@ class RunnerTests(unittest.TestCase):
             runner.soundeo.refresh_recent_downloaded_cache.assert_called_once_with()
             runner.soundeo.to_download_cache_rows.assert_called_once_with([candidate])
             self.assertTrue(runner.repository.is_soundeo_track_downloaded("soundeo-downloaded"))
+
+    def test_full_downloads_cache_replaces_cache(self) -> None:
+        with TemporaryDirectory() as tmpdir:
+            _, runner = self._make_runner(tmpdir)
+            candidate = SoundeoCandidate(
+                soundeo_track_id="soundeo-downloaded",
+                title="Track Name",
+                artists="Artist Name",
+                is_downloaded=True,
+            )
+            rows = [("soundeo-downloaded", "artist name track name", None)]
+            summary = runner.run.__globals__["RunSummary"](mode="sync-downloads-cache")
+
+            runner.soundeo.refresh_downloaded_cache = MagicMock(return_value=[candidate])
+            runner.soundeo.to_download_cache_rows = MagicMock(return_value=rows)
+            runner.repository.replace_downloads_cache = MagicMock(return_value=1)
+            runner.repository.upsert_downloads_cache = MagicMock(return_value=1)
+
+            runner._sync_downloads_cache(summary)
+
+            runner.soundeo.refresh_downloaded_cache.assert_called_once_with(max_pages=None)
+            runner.repository.replace_downloads_cache.assert_called_once_with(rows)
+            runner.repository.upsert_downloads_cache.assert_not_called()
+            self.assertEqual(summary.processed, 1)
+            self.assertEqual(summary.downloaded_already, 1)
+
+    def test_limited_downloads_cache_upserts_without_replacing_cache(self) -> None:
+        with TemporaryDirectory() as tmpdir:
+            _, runner = self._make_runner(tmpdir)
+            candidate = SoundeoCandidate(
+                soundeo_track_id="soundeo-downloaded",
+                title="Track Name",
+                artists="Artist Name",
+                is_downloaded=True,
+            )
+            rows = [("soundeo-downloaded", "artist name track name", None)]
+            summary = runner.run.__globals__["RunSummary"](mode="sync-downloads-cache")
+
+            runner.soundeo.refresh_downloaded_cache = MagicMock(return_value=[candidate])
+            runner.soundeo.to_download_cache_rows = MagicMock(return_value=rows)
+            runner.repository.replace_downloads_cache = MagicMock(return_value=1)
+            runner.repository.upsert_downloads_cache = MagicMock(return_value=1)
+
+            runner._sync_downloads_cache(summary, max_pages=3)
+
+            runner.soundeo.refresh_downloaded_cache.assert_called_once_with(max_pages=3)
+            runner.repository.upsert_downloads_cache.assert_called_once_with(rows)
+            runner.repository.replace_downloads_cache.assert_not_called()
+            self.assertEqual(summary.processed, 1)
+            self.assertEqual(summary.downloaded_already, 1)
 
     def test_like_limit_goes_to_waitlist_instead_of_error(self) -> None:
         with TemporaryDirectory() as tmpdir:

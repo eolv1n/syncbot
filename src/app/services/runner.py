@@ -22,11 +22,11 @@ class SyncRunner:
         self.spotify = SpotifyClient(settings)
         self.soundeo = SoundeoAutomation(settings)
 
-    def run(self, mode: str) -> int:
+    def run(self, mode: str, *, downloads_cache_max_pages: int | None = None) -> int:
         summary = RunSummary(mode=mode)
         try:
             if mode == "sync-downloads-cache":
-                self._sync_downloads_cache(summary)
+                self._sync_downloads_cache(summary, max_pages=downloads_cache_max_pages)
             elif mode == "refresh-spotify-metadata":
                 self._refresh_spotify_metadata(summary)
             elif mode in {"initial-sync", "full-sync"}:
@@ -39,14 +39,7 @@ class SyncRunner:
                 self.repository.set_state("last_daily_sync_at", datetime.now(UTC).isoformat())
             elif mode == "daily-sync":
                 self._refresh_recent_downloads_cache()
-                after = self._daily_after()
-                retried_track_ids = self._retry_waitlist(summary)
-                fresh_tracks = [
-                    track
-                    for track in self.spotify.get_liked_tracks(after=after)
-                    if track.spotify_track_id not in retried_track_ids
-                ]
-                self._run_tracks(fresh_tracks, summary)
+                self._run_tracks(self.spotify.get_liked_tracks(after=self._daily_after()), summary)
                 self.repository.set_state("last_daily_sync_at", datetime.now(UTC).isoformat())
             elif mode == "retry-waitlist":
                 self._refresh_recent_downloads_cache()
@@ -249,11 +242,18 @@ class SyncRunner:
         self._run_tracks(due_tracks, summary)
         return {track.spotify_track_id for track in due_tracks}
 
-    def _sync_downloads_cache(self, summary: RunSummary) -> None:
-        LOGGER.info("Starting Soundeo downloads cache sync.")
-        candidates = self.soundeo.refresh_downloaded_cache()
+    def _sync_downloads_cache(self, summary: RunSummary, max_pages: int | None = None) -> None:
+        if max_pages is None:
+            LOGGER.info("Starting full Soundeo downloads cache sync.")
+        else:
+            LOGGER.info("Starting incremental Soundeo downloads cache sync for first %s pages.", max_pages)
+        candidates = self.soundeo.refresh_downloaded_cache(max_pages=max_pages)
         rows = self.soundeo.to_download_cache_rows(candidates)
-        cached = self.repository.replace_downloads_cache(rows)
+        cached = (
+            self.repository.replace_downloads_cache(rows)
+            if max_pages is None
+            else self.repository.upsert_downloads_cache(rows)
+        )
         LOGGER.info("Soundeo downloads cache sync completed: %s cached tracks written to sqlite.", cached)
         summary.processed = cached
         summary.downloaded_already = cached

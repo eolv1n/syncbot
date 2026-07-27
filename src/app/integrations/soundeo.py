@@ -38,7 +38,7 @@ class SoundeoAutomation:
         self._page: Page | None = None
         self._logged_in = False
 
-    def refresh_downloaded_cache(self) -> list[SoundeoCandidate]:
+    def refresh_downloaded_cache(self, max_pages: int | None = None) -> list[SoundeoCandidate]:
         page = self._ensure_page()
         if page is None:
             LOGGER.info("Downloaded cache refresh is scaffolded and requires Playwright credentials.")
@@ -50,6 +50,7 @@ class SoundeoAutomation:
             page=page,
             start_url=self.settings.soundeo_downloads_url,
             mark_downloaded=True,
+            max_pages=max_pages,
         )
 
     def refresh_recent_downloaded_cache(self) -> list[SoundeoCandidate]:
@@ -402,6 +403,7 @@ class SoundeoAutomation:
         page: Page,
         start_url: str,
         mark_downloaded: bool = False,
+        max_pages: int | None = None,
     ) -> list[SoundeoCandidate]:
         page.goto(start_url, wait_until="domcontentloaded")
         self._wait_after_action()
@@ -409,11 +411,17 @@ class SoundeoAutomation:
         candidates: list[SoundeoCandidate] = []
         seen_ids: set[str] = set()
         max_page = self._max_pagination_page(page)
-        LOGGER.info("Soundeo pagination discovered: %s pages starting from %s", max_page, start_url)
+        pages_to_scan = min(max_page, max_pages) if max_pages is not None else max_page
+        LOGGER.info(
+            "Soundeo pagination discovered: %s pages starting from %s; scanning %s pages",
+            max_page,
+            start_url,
+            pages_to_scan,
+        )
 
-        for page_number in range(1, max_page + 1):
+        for page_number in range(1, pages_to_scan + 1):
             url = start_url if page_number == 1 else f"{start_url}?page={page_number}"
-            LOGGER.info("Scanning Soundeo page %s/%s: %s", page_number, max_page, url)
+            LOGGER.info("Scanning Soundeo page %s/%s: %s", page_number, pages_to_scan, url)
             page.goto(url, wait_until="domcontentloaded")
             self._wait_after_action()
             before = len(candidates)
@@ -426,7 +434,7 @@ class SoundeoAutomation:
                 "Collected %s new tracks from page %s/%s (%s total)",
                 len(candidates) - before,
                 page_number,
-                max_page,
+                pages_to_scan,
                 len(candidates),
             )
 
