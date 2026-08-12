@@ -16,4 +16,5 @@ data/
 logs/
 artifacts/
 playwright/.auth/
+.playwright-mcp/
 .codex
