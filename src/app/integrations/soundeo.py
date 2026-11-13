@@ -119,6 +119,10 @@ class SoundeoAutomation:
             compact_raw_query,
         ]
 
+        if re.search(r"[\[(]ABGT\s*\d+[\])]", raw_title, re.IGNORECASE):
+            base_title = self._strip_catalog_codes(self._raw_base_title(raw_title))
+            queries.insert(0, " ".join(part for part in (raw_artist, base_title) if part).strip())
+
         for title in title_queries:
             for artist in artist_queries:
                 queries.append(" ".join(part for part in (artist, title) if part).strip())

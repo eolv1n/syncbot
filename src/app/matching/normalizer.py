@@ -19,6 +19,7 @@ SUFFIX_REMIX_PATTERN = re.compile(
     re.IGNORECASE,
 )
 TRAILING_MIXED_PATTERN = re.compile(r"\s[-–]\s*mixed\s*$", re.IGNORECASE)
+RADIO_SHOW_CODE_PATTERN = re.compile(r"\s*[\[(]ABGT\s*\d+[\])]", re.IGNORECASE)
 
 
 def _clean_piece(value: str) -> str:
@@ -61,7 +62,7 @@ def build_normalized_track_key(artists: str, title: str, remix: str | None = Non
 def normalize_track(track: SpotifyTrack) -> NormalizedTrack:
     remix = extract_remix(track.title_raw)
     artist = _clean_piece(track.artists_raw)
-    title = _clean_piece(track.title_raw)
+    title = _clean_piece(RADIO_SHOW_CODE_PATTERN.sub("", track.title_raw))
     if remix:
         title = re.sub(rf"\b{re.escape(remix)}\b", " ", title).strip()
         title = re.sub(r"\s+", " ", title).strip()

@@ -17,6 +17,21 @@ def make_track() -> SpotifyTrack:
 
 
 class MatcherTests(unittest.TestCase):
+    def test_abgt_mixed_matches_extended_release(self) -> None:
+        track = SpotifyTrack(spotify_track_id="abgt", artists_raw="Nick Warren, M.O.S.",
+            title_raw="Feel Your Soul (ABGT701) - Mixed", added_at=datetime(2026, 11, 7, tzinfo=UTC),
+            release_date="2026-10-31")
+        candidate = SoundeoCandidate(soundeo_track_id="24306574", title="Feel Your Soul (Extended Mix)",
+            artists="Nick Warren, M.O.S.", release_date="2026-11-12", is_available=True)
+        self.assertEqual(pick_best_match(track, [candidate]).candidate, candidate)
+
+    def test_abgt_named_remix_does_not_match_base(self) -> None:
+        track = SpotifyTrack(spotify_track_id="abgt-remix", artists_raw="Artist",
+            title_raw="Track (ABGT701) - Someone Remix - Mixed", added_at=datetime(2026, 11, 7, tzinfo=UTC))
+        candidate = SoundeoCandidate(soundeo_track_id="base", title="Track (Extended Mix)",
+            artists="Artist", is_available=True)
+        self.assertIsNone(pick_best_match(track, [candidate]).candidate)
+
     def test_pick_best_match_prefers_duration_and_availability(self) -> None:
         result = pick_best_match(
             make_track(),

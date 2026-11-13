@@ -21,6 +21,14 @@ class SoundeoSearchQueryTests(unittest.TestCase):
         automation = SoundeoAutomation(AppSettings())
         return automation._search_queries(normalize_track(make_track(artists, title)))  # noqa: SLF001
 
+    def test_abgt_mixed_uses_base_title_first(self) -> None:
+        queries = self._queries("Nick Warren, M.O.S.", "Feel Your Soul (ABGT701) - Mixed")
+        self.assertEqual(queries[0], "Nick Warren, M.O.S. Feel Your Soul")
+
+    def test_named_remix_remains_in_search_candidates(self) -> None:
+        queries = self._queries("Artist", "Track (ABGT701) - Someone Remix - Mixed")
+        self.assertTrue(any("Someone Remix" in query for query in queries))
+
     def test_search_queries_include_last_name_alias_for_two_word_artist(self) -> None:
         queries = self._queries("Eric Luttrell", "Generate - Extended Mix")
 
