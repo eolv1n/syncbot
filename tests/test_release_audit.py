@@ -43,7 +43,7 @@ class ReleaseAuditTests(unittest.TestCase):
 
     def test_sapphire_verified_dj_version_and_unrelated_variant(self):
         t=track(DATA[23])
-        old=SoundeoCandidate('18137910','Sapphire (DJ Version)','John Grand',release_date='2024-05-03',is_available=True,extra_labels=['John Grand - Sapphire (DJ Version)','dj version','Euphonic'])
+        old=SoundeoCandidate('18137910','Sapphire (DJ Version)','John Grand',release_date='2024-05-03',is_available=True,extra_labels=['John Grand - Sapphire (DJ Version) 7:56','dj version','Euphonic'])
         album=SoundeoCandidate('21186982','Sapphire (DJ Version)','John Grand',release_date='2026-01-08',is_available=False)
         self.assertEqual(pick_best_match(t,[album,old]).candidate,old)
         conflicting=SoundeoCandidate('conflict','Sapphire (DJ Version)','John Grand',release_date='2024-05-03',is_available=True,extra_labels=['DJ Version','Another Artist Remix'])

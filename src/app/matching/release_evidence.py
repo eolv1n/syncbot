@@ -6,6 +6,7 @@ The candidate still has to match the verified artist, title and version.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import re
 from app.matching.normalizer import extract_remix, normalize_text, normalize_track
 from app.models import SpotifyTrack, SoundeoCandidate
 
@@ -69,7 +70,8 @@ def catalog_candidate(track: SpotifyTrack, candidate: SoundeoCandidate) -> Sound
         duplicates = {alias, normalize_text(f"{artist} {title}")}
         if variant:
             duplicates.add(variant)
-        labels = [label for label in labels if normalize_text(label) not in duplicates]
+        # Soundeo appends the duration to the title in its row text.
+        labels = [label for label in labels if normalize_text(re.sub(r"\s+\d{1,2}:\d{2}(?::\d{2})?$", "", label.strip())) not in duplicates]
         title = evidence.title
     return replace(candidate, artists=artist, title=title, extra_labels=labels)
 
