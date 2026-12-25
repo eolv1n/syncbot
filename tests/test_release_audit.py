@@ -41,6 +41,22 @@ class ReleaseAuditTests(unittest.TestCase):
         t=track(DATA[23]);c=SoundeoCandidate('different','Sapphire Sky','John Grand',release_date='2024-05-03',is_available=True)
         self.assertIsNone(pick_best_match(t,[c]).candidate)
 
+    def test_sapphire_verified_dj_version_and_unrelated_variant(self):
+        t=track(DATA[23])
+        old=SoundeoCandidate('18137910','Sapphire (DJ Version)','John Grand',release_date='2024-05-03',is_available=True)
+        album=SoundeoCandidate('21186982','Sapphire (DJ Version)','John Grand',release_date='2026-01-08',is_available=False)
+        self.assertEqual(pick_best_match(t,[album,old]).candidate,old)
+        wrong=SoundeoCandidate('wrong','Sapphire (John Grand Remix)','John Grand',release_date='2024-05-03',is_available=True)
+        self.assertIsNone(pick_best_match(t,[wrong]).candidate)
+        t.spotify_track_id='other-id'
+        self.assertIsNone(pick_best_match(t,[old]).candidate)
+
+    def test_el_cuerpo_decide_never_substitute_original(self):
+        t=track(DATA[26])
+        wrong=SoundeoCandidate('22455005','El Cuerpo Decide (Original Mix)','Stefano Mapo',release_date='2026-06-12',is_available=True)
+        self.assertIn('variant',candidate_rejections(t,wrong))
+        self.assertIsNone(pick_best_match(t,[wrong]).candidate)
+
     def test_remixer_with_shared_name_wrong_version_is_rejected(self):
         t=SpotifyTrack('test','Hernan Cattaneo, Cass (UK), Framewerk',"Dum Dums - Framewerk's Ambient Chronicles Remix",datetime(2026,12,25,tzinfo=UTC)); c=SoundeoCandidate('wrong','Dum Dums (Framewerk Remix)','Hernan Cattaneo, Cass (UK)',is_available=True)
         self.assertIn('variant',candidate_rejections(t,c))

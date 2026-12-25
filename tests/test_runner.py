@@ -409,6 +409,19 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(runner.repository.mark_old_waitlist_for_manual_review(30,"added",age_basis="added_at",checked_since=(now-timedelta(minutes=1)).isoformat()),1)
             self.assertEqual([x["spotify_track_id"] for x in runner.repository.waitlist_report(status="active")],["recent"])
 
+    def test_previous_vote_refreshes_retry_without_duplicate_vote(self):
+        with TemporaryDirectory() as tmpdir:
+            _, runner=self._make_runner(tmpdir)
+            t=make_track("voted",1); summary=runner.run.__globals__["RunSummary"](mode="sync-track-ids")
+            runner.repository.upsert_spotify_track(t,normalize_track(t))
+            runner.repository.record_action(t.spotify_track_id,ActionType.LIKE,TrackStatus.LIKED_WAITING_AVAILABILITY.value)
+            runner.repository.put_waitlist(t.spotify_track_id,WaitlistReason.NOT_AVAILABLE_YET,1)
+            runner.soundeo.search_track.return_value=[SoundeoCandidate("exact",t.title_raw,t.artists_raw,is_available=False)]
+            runner._process_track(t,normalize_track(t),summary)
+            runner.soundeo.apply_action.assert_not_called()
+            self.assertEqual(summary.waitlisted,1)
+            self.assertEqual(runner.repository.waitlist_report()[0]["retry_count"],1)
+
     def test_skip_existing_local_file_never_stars(self):
         with TemporaryDirectory() as tmpdir:
             _,runner=self._make_runner(tmpdir)

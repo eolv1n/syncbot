@@ -276,6 +276,12 @@ class SyncRunner:
             elif status == TrackStatus.ERROR:
                 summary.errors += 1
                 summary.problem_tracks.append(self._problem_track_label(track))
+        else:
+            # Previously voted: refresh availability evidence without voting again.
+            if not self.settings.dry_run:
+                self.repository.record_match(track.spotify_track_id, match, TrackStatus.LIKED_WAITING_AVAILABILITY)
+                self.repository.put_waitlist(track.spotify_track_id, WaitlistReason.NOT_AVAILABLE_YET, self.settings.waitlist_retry_days)
+            summary.waitlisted += 1
 
     def _write_match_diagnostics(self, track, normalized, candidates, match, summary):
         queries = getattr(self.soundeo, "last_search_queries", [])
