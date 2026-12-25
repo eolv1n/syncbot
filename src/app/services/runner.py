@@ -298,6 +298,7 @@ class SyncRunner:
                "candidates": [{"id": c.soundeo_track_id, "artist": c.artists,
                                "title": c.title, "release_date": c.release_date,
                                "release_name": c.release_name, "available": c.is_available,
+                               "variant_labels": [label for label in c.extra_labels if any(word in label.casefold() for word in ("mix", "edit", "version", "vip", "rework"))],
                                "reject": candidate_rejections(track, c),
                                "score": round(score_candidate(track, c), 2)} for c in candidates]}
         with path.open("a", encoding="utf-8") as f:

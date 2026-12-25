@@ -6,7 +6,7 @@ The candidate still has to match the verified artist, title and version.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from app.matching.normalizer import normalize_text, normalize_track
+from app.matching.normalizer import extract_remix, normalize_text, normalize_track
 from app.models import SpotifyTrack, SoundeoCandidate
 
 
@@ -60,9 +60,18 @@ def catalog_candidate(track: SpotifyTrack, candidate: SoundeoCandidate) -> Sound
     if normalize_text(artist) in {normalize_text(a) for a in evidence.artist_aliases}:
         artist = evidence.artist
     # Alias is scoped to the exact release artist, not another same-name song.
+    labels = candidate.extra_labels
     if normalize_text(artist) == normalize_text(evidence.artist) and normalize_text(title) in {normalize_text(t) for t in evidence.candidate_title_aliases}:
+        # The catalog often repeats the display title/variant on another line.
+        # Remove only its exact verified alias, not unrelated variant evidence.
+        alias = normalize_text(title)
+        variant = normalize_text(extract_remix(title) or "")
+        duplicates = {alias, normalize_text(f"{artist} {title}")}
+        if variant:
+            duplicates.add(variant)
+        labels = [label for label in labels if normalize_text(label) not in duplicates]
         title = evidence.title
-    return replace(candidate, artists=artist, title=title)
+    return replace(candidate, artists=artist, title=title, extra_labels=labels)
 
 
 def verified_identity_gate(track: SpotifyTrack, candidate: SoundeoCandidate) -> bool:
