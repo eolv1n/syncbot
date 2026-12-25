@@ -33,6 +33,7 @@ class RunnerTests(unittest.TestCase):
             settings.reports_dir = settings.artifacts_dir / "reports"
             settings.playwright_state_dir = settings.base_dir / "playwright" / ".auth"
             settings.sqlite_path = settings.data_dir / "app.db"
+            settings.local_library_index_path = settings.data_dir / "local-library-index.json"
             settings.spotify_token_cache_path = settings.data_dir / "spotify_tokens.json"
             settings.data_dir.mkdir(parents=True, exist_ok=True)
             settings.reports_dir.mkdir(parents=True, exist_ok=True)
@@ -395,6 +396,41 @@ class RunnerTests(unittest.TestCase):
             runner.soundeo.refresh_recent_downloaded_cache.assert_not_called()
             report = runner.repository.waitlist_report()
             self.assertEqual(report, [])
+
+    def test_added_at_cleanup_keeps_recent_like_even_if_release_old(self):
+        with TemporaryDirectory() as tmpdir:
+            _, runner=self._make_runner(tmpdir)
+            now=datetime.now(UTC)
+            recent=SpotifyTrack("recent", "Artist", "Recent Like", now, release_date="1990-01-01")
+            old=SpotifyTrack("old", "Artist", "Old Like", now-timedelta(days=40), release_date=now.date().isoformat())
+            for t in (recent,old):
+                runner.repository.upsert_spotify_track(t,normalize_track(t))
+                runner.repository.put_waitlist(t.spotify_track_id,WaitlistReason.NOT_FOUND,1)
+            self.assertEqual(runner.repository.mark_old_waitlist_for_manual_review(30,"added",age_basis="added_at",checked_since=(now-timedelta(minutes=1)).isoformat()),1)
+            self.assertEqual([x["spotify_track_id"] for x in runner.repository.waitlist_report(status="active")],["recent"])
+
+    def test_skip_existing_local_file_never_stars(self):
+        with TemporaryDirectory() as tmpdir:
+            _,runner=self._make_runner(tmpdir)
+            t=make_track("local",1);summary=runner.run.__globals__["RunSummary"](mode="fresh-sync")
+            runner.local_library.find=MagicMock(return_value={"path":"Music/track.aiff"})
+            runner.repository.upsert_spotify_track(t,normalize_track(t))
+            runner.repository.put_waitlist(t.spotify_track_id,WaitlistReason.NOT_FOUND,1)
+            runner._process_track(t,normalize_track(t),summary)
+            self.assertEqual(summary.local_library_already,1)
+            runner.soundeo.search_track.assert_not_called();runner.soundeo.apply_action.assert_not_called()
+            self.assertEqual(runner.repository.waitlist_report(),[])
+
+    def test_failed_track_does_not_advance_cursor(self):
+        with TemporaryDirectory() as tmpdir:
+            _,runner=self._make_runner(tmpdir)
+            runner.repository.set_state=MagicMock();runner.repository.export_summary=MagicMock(return_value=Path(tmpdir)/"summary.json")
+            runner.soundeo.refresh_recent_downloaded_cache=MagicMock(return_value=[]);runner.soundeo.to_download_cache_rows=MagicMock(return_value=[])
+            runner.spotify.get_liked_tracks=MagicMock(return_value=[make_track("failed",1)])
+            def error(tracks,summary):summary.errors=1
+            runner._run_tracks=MagicMock(side_effect=error)
+            runner.run("fresh-sync")
+            runner.repository.set_state.assert_not_called()
 
     def test_waitlist_report_includes_last_soundeo_release_metadata(self) -> None:
         with TemporaryDirectory() as tmpdir:

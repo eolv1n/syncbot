@@ -6,6 +6,7 @@ from enum import StrEnum
 
 
 class TrackStatus(StrEnum):
+    LOCAL_LIBRARY_ALREADY = "local_library_already"
     DOWNLOADED_ALREADY = "downloaded_already"
     STARRED = "starred"
     LIKED_WAITING_AVAILABILITY = "liked_waiting_availability"
@@ -77,6 +78,7 @@ class RunSummary:
     processed: int = 0
     newly_seen: int = 0
     downloaded_already: int = 0
+    local_library_already: int = 0
     starred: int = 0
     liked: int = 0
     waitlisted: int = 0

@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
 from app.config import AppSettings
-from app.matching.normalizer import build_normalized_track_key, extract_remix, normalize_text
+from app.matching.normalizer import build_normalized_track_key, extract_remix, normalize_text, normalize_track
+from app.matching.release_evidence import catalog_track
+from app.matching.matcher import pick_best_match
 from app.models import ActionType, MatchResult, NormalizedTrack, SoundeoCandidate, TrackStatus
 
 LOGGER = logging.getLogger(__name__)
@@ -37,6 +39,7 @@ class SoundeoAutomation:
         self._context: BrowserContext | None = None
         self._page: Page | None = None
         self._logged_in = False
+        self.last_search_queries: list[dict[str, object]] = []
 
     def refresh_downloaded_cache(self, max_pages: int | None = None) -> list[SoundeoCandidate]:
         page = self._ensure_page()
@@ -69,9 +72,9 @@ class SoundeoAutomation:
         LOGGER.info("Searching Soundeo for '%s'", normalized.normalized_query)
         page = self._ensure_page()
         if page is None:
-            self._wait_after_action()
-            return []
+            raise RuntimeError("Soundeo browser unavailable; do not classify as not found")
 
+        self.last_search_queries = []
         queries = self._search_queries(normalized)
 
         collected: list[SoundeoCandidate] = []
@@ -79,20 +82,30 @@ class SoundeoAutomation:
         for attempt in range(2):
             self._ensure_logged_in(page)
             try:
-                for index, query in enumerate(queries):
-                    page.goto(
-                        self._search_url(query),
-                        wait_until="domcontentloaded",
-                    )
+                def collect_query(query: str) -> None:
+                    response = page.goto(self._search_url(query), wait_until="domcontentloaded")
                     self._wait_after_action()
+                    if response is None or response.status >= 400 or self._is_not_found_page(page):
+                        raise RuntimeError(f"Invalid search page: {response.status if response else 'no response'}")
                     candidates = self._extract_candidates(page, max_results=self.settings.soundeo_max_results)
+                    if not candidates and not self._is_logged_in(page):
+                        raise RuntimeError("Search returned no candidates without authenticated page")
+                    self.last_search_queries.append({"query": query, "candidate_ids": [c.soundeo_track_id for c in candidates]})
                     for candidate in candidates:
-                        if candidate.soundeo_track_id in seen_ids:
-                            continue
-                        seen_ids.add(candidate.soundeo_track_id)
-                        collected.append(candidate)
+                        if candidate.soundeo_track_id not in seen_ids:
+                            seen_ids.add(candidate.soundeo_track_id)
+                            collected.append(candidate)
                     if not candidates:
                         LOGGER.info("Soundeo search returned no candidates for fallback query '%s'.", query)
+
+                for query in queries:
+                    collect_query(query)
+                # Catalog names can differ in credits, punctuation and spelling.
+                # Search by the core title only as a last resort, never relax the gates.
+                if pick_best_match(normalized.original, collected).candidate is None:
+                    title = normalize_track(catalog_track(normalized.original)).title
+                    if len(title) >= 5 and title.casefold() not in {q.casefold() for q in queries}:
+                        collect_query(title)
                 return collected
             except Exception:
                 LOGGER.warning("Soundeo search page was not ready on attempt %s for '%s'.", attempt + 1, normalized.normalized_query)
@@ -103,6 +116,12 @@ class SoundeoAutomation:
         return []
 
     def _search_queries(self, normalized: NormalizedTrack) -> list[str]:
+        canonical = catalog_track(normalized.original)
+        if canonical is not normalized.original:
+            return self._dedupe_queries(self._search_queries_single(normalize_track(canonical)) + self._search_queries_single(normalized))
+        return self._search_queries_single(normalized)
+
+    def _search_queries_single(self, normalized: NormalizedTrack) -> list[str]:
         track = normalized.original
         raw_artist = track.artists_raw.strip()
         raw_title = track.title_raw.strip()
@@ -143,6 +162,9 @@ class SoundeoAutomation:
             if part.strip()
         ]
         candidates = [raw_artist, *parts]
+        # Short stylized aliases e.g. TH;EN / THEN. Retrieval only, matcher still verifies artist.
+        if re.fullmatch(r"[A-Za-z]{1,3}(?:[;.][A-Za-z]{1,3})+", raw_artist):
+            candidates.append(re.sub(r"[;.]", "", raw_artist))
         candidates.extend(", ".join(parts[:index]) for index in range(2, len(parts) + 1))
 
         for part in parts:
@@ -297,9 +319,19 @@ class SoundeoAutomation:
         self._browser = self._playwright.chromium.launch(headless=self.settings.soundeo_headless)
         self._context = self._browser.new_context()
         self._page = self._context.new_page()
+        # This client is for metadata, matching and favorites only. Never fetch audio.
+        self._context.route("**/*", self._metadata_only_route)
         self._page.set_default_timeout(20_000)
         self._page.set_default_navigation_timeout(20_000)
         return self._page
+
+    @staticmethod
+    def _metadata_only_route(route):
+        url = route.request.url.lower().split("?", 1)[0]
+        if route.request.resource_type == "media" or url.endswith((".mp3", ".aiff", ".aif", ".wav", ".flac", ".m4a", ".ogg")):
+            route.abort()
+        else:
+            route.continue_()
 
     def _ensure_logged_in(self, page: Page) -> None:
         if self._logged_in:

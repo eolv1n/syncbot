@@ -8,6 +8,7 @@ from pathlib import Path
 from app.config import AppSettings, load_settings
 from app.integrations.spotify import SpotifyAuthFlow
 from app.logging_setup import configure_logging
+from app.matching.local_library import build_index
 from app.services.runner import SyncRunner
 from app.storage.repository import ensure_runtime_directories
 
@@ -35,17 +36,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Limit Soundeo downloads cache refresh to the first N pages and upsert them instead of replacing the cache.",
     )
 
+    diagnose_parser = subparsers.add_parser("diagnose-track-ids", help="Read-only candidate and rejection diagnostics")
+    diagnose_parser.add_argument("spotify_track_ids", nargs="+")
     sync_track_ids_parser = subparsers.add_parser("sync-track-ids")
     sync_track_ids_parser.add_argument("spotify_track_ids", nargs="+")
+
+    index_parser = subparsers.add_parser("index-local-library", help="Build read-only metadata inventory from local audio")
+    index_parser.add_argument("--root", type=Path, required=True)
+    index_parser.add_argument("--require-mount", action="store_true")
+    index_parser.add_argument("--output", type=Path, default=None)
 
     report_parser = subparsers.add_parser("waitlist-report")
     report_parser.add_argument("--older-than-days", type=int, default=None)
     report_parser.add_argument("--status", default=None, choices=("active", "manual_review"))
+    report_parser.add_argument("--age-basis", default="release_date", choices=("release_date", "added_at"))
+    report_parser.add_argument("--checked-since", default=None, help="ISO timestamp; only recently verified waitlist entries")
     report_parser.add_argument("--output", default="")
 
     manual_review_parser = subparsers.add_parser("mark-old-waitlist-manual-review")
     manual_review_parser.add_argument("--older-than-days", type=int, default=365)
     manual_review_parser.add_argument("--reason", default="")
+    manual_review_parser.add_argument("--age-basis", default="release_date", choices=("release_date", "added_at"))
+    manual_review_parser.add_argument("--checked-since", default=None, help="ISO timestamp; only recently verified waitlist entries")
     manual_review_parser.add_argument("--apply", action="store_true")
 
     auth_parser = subparsers.add_parser("spotify-auth")
@@ -96,10 +108,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     settings = load_settings()
-    settings.dry_run = args.command == "dry-run"
+    settings.dry_run = args.command in {"dry-run", "diagnose-track-ids"}
     ensure_runtime_directories(settings)
     configure_logging(settings)
 
+    if args.command == "index-local-library":
+        count = build_index(args.root, args.output or settings.local_library_index_path, args.require_mount)
+        print(f"Indexed {count} local audio filenames")
+        return 0
     if args.command == "show-config":
         return _handle_show_config(settings, args.as_paths)
     if args.command == "waitlist-report":
@@ -108,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
             rows = runner.repository.waitlist_report(
                 older_than_days=args.older_than_days,
                 status=args.status,
+                age_basis=args.age_basis,
+                checked_since=args.checked_since,
             )
             _write_waitlist_report(settings, rows, args.output)
             print(f"Rows: {len(rows)}")
@@ -121,19 +139,24 @@ def main(argv: list[str] | None = None) -> int:
             rows = runner.repository.waitlist_report(
                 older_than_days=args.older_than_days,
                 status="active",
+                age_basis=args.age_basis,
+                checked_since=args.checked_since,
             )
             if not args.apply:
                 print(
                     f"Would mark {len(rows)} active waitlist tracks for manual review "
-                    "using Spotify release_date age when available, falling back to added_at. "
+                    f"using age basis {args.age_basis}. "
                     "Use --apply to change SQLite."
                 )
                 return 0
-            changed = runner.repository.mark_old_waitlist_for_manual_review(args.older_than_days, reason)
+            changed = runner.repository.mark_old_waitlist_for_manual_review(args.older_than_days, reason, age_basis=args.age_basis, checked_since=args.checked_since)
             print(f"Marked {changed} waitlist tracks for manual review.")
             return 0
         finally:
             runner.soundeo.close()
+    if args.command == "diagnose-track-ids":
+        runner = SyncRunner(settings=settings)
+        return runner.diagnose_track_ids(set(args.spotify_track_ids))
     if args.command == "sync-track-ids":
         runner = SyncRunner(settings=settings)
         return runner.run_track_ids(set(args.spotify_track_ids))

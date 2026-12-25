@@ -206,13 +206,22 @@ class SyncRepository:
             ).fetchall()
         return [row["spotify_track_id"] for row in rows]
 
-    def waitlist_report(self, older_than_days: int | None = None, status: str | None = None) -> list[dict[str, object]]:
+    def waitlist_report(self, older_than_days: int | None = None, status: str | None = None, *, age_basis: str = "release_date", checked_since: str | None = None) -> list[dict[str, object]]:
         params: list[object] = []
         filters: list[str] = []
         if older_than_days is not None:
             cutoff = datetime.now(UTC) - timedelta(days=older_than_days)
-            filters.append(f"{self._effective_track_age_date_sql()} < ?")
-            params.append(cutoff.date().isoformat())
+            if age_basis == "added_at":
+                filters.append("datetime(s.added_at) < datetime(?)")
+                params.append(cutoff.isoformat())
+            elif age_basis == "release_date":
+                filters.append(f"{self._effective_track_age_date_sql()} < ?")
+                params.append(cutoff.date().isoformat())
+            else:
+                raise ValueError(f"Invalid age basis: {age_basis}")
+        if checked_since is not None:
+            filters.append("datetime(w.last_retry_at) >= datetime(?)")
+            params.append(checked_since)
         if status is not None:
             filters.append("w.review_status = ?")
             params.append(status)
@@ -262,9 +271,17 @@ class SyncRepository:
             rows = conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
-    def mark_old_waitlist_for_manual_review(self, older_than_days: int, reason: str) -> int:
+    def mark_old_waitlist_for_manual_review(self, older_than_days: int, reason: str, *, age_basis: str = "release_date", checked_since: str | None = None) -> int:
         cutoff = datetime.now(UTC) - timedelta(days=older_than_days)
         now = datetime.now(UTC).isoformat()
+        if age_basis == "added_at":
+            condition, value = "datetime(s.added_at) < datetime(?)", cutoff.isoformat()
+        elif age_basis == "release_date":
+            condition, value = f"{self._effective_track_age_date_sql()} < ?", cutoff.date().isoformat()
+        else:
+            raise ValueError(f"Invalid age basis: {age_basis}")
+        checked = " AND datetime(last_retry_at) >= datetime(?)" if checked_since is not None else ""
+        args = (reason, now, value, checked_since) if checked_since is not None else (reason, now, value)
         with self.connection() as conn:
             cursor = conn.execute(
                 f"""
@@ -274,12 +291,10 @@ class SyncRepository:
                     reviewed_at = ?
                 WHERE review_status = 'active'
                   AND spotify_track_id IN (
-                    SELECT spotify_track_id
-                    FROM spotify_tracks s
-                    WHERE {self._effective_track_age_date_sql()} < ?
-                  )
+                    SELECT spotify_track_id FROM spotify_tracks s WHERE {condition}
+                  ){checked}
                 """,
-                (reason, now, cutoff.date().isoformat()),
+                args,
             )
             return cursor.rowcount
 

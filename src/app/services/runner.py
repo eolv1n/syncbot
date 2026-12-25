@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import logging
+import json
 from datetime import UTC, datetime, timedelta
 
 from app.config import AppSettings
 from app.integrations.soundeo import SoundeoAutomation
 from app.integrations.spotify import SpotifyClient
-from app.matching.matcher import pick_best_match
+from app.matching.matcher import pick_best_match, candidate_rejections, score_candidate
+from app.matching.local_library import LocalLibrary
 from app.matching.normalizer import normalize_track
 from app.models import ActionType, RunSummary, SpotifyTrack, TrackStatus, WaitlistReason
 from app.services.reporting import print_summary
@@ -21,6 +23,7 @@ class SyncRunner:
         self.repository = SyncRepository(settings.sqlite_path)
         self.spotify = SpotifyClient(settings)
         self.soundeo = SoundeoAutomation(settings)
+        self.local_library = LocalLibrary(settings.local_library_index_path, settings.local_library_max_age_hours)
 
     def run(self, mode: str, *, downloads_cache_max_pages: int | None = None) -> int:
         summary = RunSummary(mode=mode)
@@ -36,11 +39,17 @@ class SyncRunner:
             elif mode == "fresh-sync":
                 self._refresh_recent_downloads_cache()
                 self._run_tracks(self.spotify.get_liked_tracks(after=self._daily_after()), summary)
-                self.repository.set_state("last_daily_sync_at", datetime.now(UTC).isoformat())
+                if summary.errors == 0:
+                    self.repository.set_state("last_daily_sync_at", datetime.now(UTC).isoformat())
+                else:
+                    LOGGER.warning("Daily cursor unchanged because one or more tracks failed")
             elif mode == "daily-sync":
                 self._refresh_recent_downloads_cache()
                 self._run_tracks(self.spotify.get_liked_tracks(after=self._daily_after()), summary)
-                self.repository.set_state("last_daily_sync_at", datetime.now(UTC).isoformat())
+                if summary.errors == 0:
+                    self.repository.set_state("last_daily_sync_at", datetime.now(UTC).isoformat())
+                else:
+                    LOGGER.warning("Daily cursor unchanged because one or more tracks failed")
             elif mode == "retry-waitlist":
                 self._refresh_recent_downloads_cache()
                 self._retry_waitlist(summary)
@@ -91,6 +100,36 @@ class SyncRunner:
         print_summary(summary, report_path)
         return 0
 
+    def diagnose_track_ids(self, track_ids: set[str]) -> int:
+        """No star/vote actions, no changes to waitlist, cursor, or match state."""
+        summary = RunSummary(mode="diagnose-track-ids")
+        previous = self.settings.dry_run
+        self.settings.dry_run = True
+        try:
+            tracks = [t for t in self.spotify.get_liked_tracks() if t.spotify_track_id in track_ids]
+            for missing in sorted(track_ids - {t.spotify_track_id for t in tracks}):
+                summary.errors += 1
+                summary.problem_tracks.append(f"Spotify liked track id not found: {missing}")
+            for track in tracks:
+                summary.processed += 1
+                try:
+                    normalized = normalize_track(track)
+                    candidates = self.soundeo.search_track(normalized)
+                    match = pick_best_match(track, candidates)
+                    self._write_match_diagnostics(track, normalized, candidates, match, summary)
+                    if match.candidate is None or not match.candidate.is_available:
+                        summary.waitlisted += 1
+                except Exception as exc:
+                    LOGGER.exception("Diagnostic failed: %s", track.spotify_track_id)
+                    summary.errors += 1
+                    summary.problem_tracks.append(self._problem_track_label(track, str(exc)))
+        finally:
+            self.settings.dry_run = previous
+            self.soundeo.close()
+        report_path = self.repository.export_summary(self.settings, summary)
+        print_summary(summary, report_path)
+        return int(summary.errors > 0)
+
     def _refresh_recent_downloads_cache(self) -> int:
         LOGGER.info("Refreshing first Soundeo downloads page before track processing.")
         candidates = self.soundeo.refresh_recent_downloaded_cache()
@@ -123,6 +162,13 @@ class SyncRunner:
                 summary.problem_tracks.append(self._problem_track_label(track, str(exc)))
 
     def _process_track(self, track: SpotifyTrack, normalized, summary: RunSummary) -> None:
+        local = self.local_library.find(track)
+        if local is not None:
+            if not self.settings.dry_run:
+                self.repository.record_action(track.spotify_track_id, ActionType.SKIP, TrackStatus.LOCAL_LIBRARY_ALREADY.value, "Verified recent local library index: " + local["path"])
+                self.repository.clear_waitlist(track.spotify_track_id)
+            summary.local_library_already += 1
+            return
         if self.repository.is_track_downloaded(normalized.normalized_query):
             if not self.settings.dry_run:
                 self.repository.record_action(track.spotify_track_id, ActionType.SKIP, TrackStatus.DOWNLOADED_ALREADY.value)
@@ -132,6 +178,7 @@ class SyncRunner:
 
         candidates = self.soundeo.search_track(normalized)
         match = pick_best_match(track, candidates)
+        self._write_match_diagnostics(track, normalized, candidates, match, summary)
 
         if match.candidate is None:
             previous_success = self.repository.successful_status_for_track(track.spotify_track_id)
@@ -198,7 +245,10 @@ class SyncRunner:
                     WaitlistReason.NOT_AVAILABLE_YET,
                     self.settings.waitlist_retry_days,
                 )
-                summary.waitlisted += 1
+            elif not self.settings.dry_run:
+                self.repository.record_match(track.spotify_track_id, match, TrackStatus.PREMIUM_REQUIRED)
+                self.repository.put_waitlist(track.spotify_track_id, WaitlistReason.NOT_AVAILABLE_YET, self.settings.waitlist_retry_days)
+            summary.waitlisted += 1
             return
 
         if not self.repository.was_successful_like_recorded(track.spotify_track_id):
@@ -226,6 +276,26 @@ class SyncRunner:
             elif status == TrackStatus.ERROR:
                 summary.errors += 1
                 summary.problem_tracks.append(self._problem_track_label(track))
+
+    def _write_match_diagnostics(self, track, normalized, candidates, match, summary):
+        queries = getattr(self.soundeo, "last_search_queries", [])
+        if not isinstance(queries, list):
+            queries = []
+        stamp = summary.started_at.strftime("%Y%m%dT%H%M%SZ")
+        path = self.settings.reports_dir / f"{stamp}-{summary.mode}-matching.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = {"spotify_track_id": track.spotify_track_id, "artist": track.artists_raw,
+               "title": track.title_raw, "release_date": track.release_date,
+               "release_name": track.release_name, "query": normalized.normalized_query,
+               "queries": queries, "result": match.match_type,
+               "selected_id": match.candidate.soundeo_track_id if match.candidate else None,
+               "candidates": [{"id": c.soundeo_track_id, "artist": c.artists,
+                               "title": c.title, "release_date": c.release_date,
+                               "release_name": c.release_name, "available": c.is_available,
+                               "reject": candidate_rejections(track, c),
+                               "score": round(score_candidate(track, c), 2)} for c in candidates]}
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def _retry_waitlist(self, summary: RunSummary) -> set[str]:
         track_ids = set(self.repository.get_waitlist_tracks_due())

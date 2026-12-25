@@ -8,6 +8,7 @@ from app.models import NormalizedTrack, SpotifyTrack
 
 NOISE_PATTERNS = [
     r"\bradio edit\b",
+    r"\bradio cut\b",
     r"\bfeat\.?\b",
     r"\bft\.?\b",
     r"\bmixed\b",

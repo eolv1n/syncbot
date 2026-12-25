@@ -279,3 +279,44 @@ Current behavior:
 - `problem_tracks` in reports are written in a human-readable `Artist - Title [spotify_track_id]` form
 
 If you already have a prepared Python environment on the server, you can run directly with `PYTHONPATH=src python3 -m app ...` and skip editable install for the first smoke test.
+
+## Search and local-library preflight
+
+`diagnose-track-ids <Spotify IDs...>` reads metadata and writes JSONL with each
+query, candidate identity, release date, name, candidate score, and rejection
+reasons. It does not star/vote, write match or waitlist state, advance the cursor,
+or fetch audio. `no_candidates`, `gate_rejected`, and `fuzzy_rejected` are distinct.
+A browser/session failure is an error, not evidence that a release is absent.
+The narrowly scoped, verified public release metadata corrections in
+`release_evidence.py` preserve source metadata in SQLite and require exact
+source/candidate identity. Different named remixes are never interchangeable.
+
+Before a manual sync, create a fresh, metadata-only index of the actual local
+library (from the host that can access its files):
+
+```bash
+PYTHONPATH=src python -m app index-local-library --root /mnt/My_Library --require-mount
+```
+
+The index is stored under `data/local-library-index.json`, accessible to the
+application container through the existing data volume. A missing, empty,
+unmounted, or stale snapshot is not treated as an authoritative empty library;
+no old file is overwritten by a failed scan. `LOCAL_LIBRARY_INDEX_PATH` and
+`LOCAL_LIBRARY_MAX_AGE_HOURS` (24 by default) configure the index. Matching uses
+exact normalized artist/core title/compatible version; the index holds names
+and relative paths only. Local matches skip external actions and are reported
+separately as `local_library_already`, not as Soundeo downloads. No audio is
+obtained from the external catalog. Browser media requests are blocked.
+
+For the user's one-month waitlist policy, explicitly select **added_at** and a
+fresh verification timestamp. Preview the exact count before applying:
+
+```bash
+python -m app waitlist-report --status active --older-than-days 30 --age-basis added_at --checked-since 2026-12-25T09:53:00+00:00
+python -m app mark-old-waitlist-manual-review --older-than-days 30 --age-basis added_at --checked-since 2026-12-25T09:53:00+00:00
+```
+
+`--apply` only after review/backup; manual-review records are retained, Spotify
+likes and media files are not deleted. The historical release-date policy is
+still available explicitly for prior workflows. A failed daily run leaves the
+cursor unchanged so subsequent retries cannot silently miss tracks.

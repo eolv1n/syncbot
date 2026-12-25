@@ -72,6 +72,8 @@ class AppSettings:
             self.base_dir / "playwright" / ".auth",
         )
         self.sqlite_path = _as_path(os.getenv("SQLITE_PATH"), self.data_dir / "app.db")
+        self.local_library_index_path = _as_path(os.getenv("LOCAL_LIBRARY_INDEX_PATH"), self.data_dir / "local-library-index.json")
+        self.local_library_max_age_hours = _as_int(os.getenv("LOCAL_LIBRARY_MAX_AGE_HOURS"), 24, min_value=1)
         self.spotify_token_cache_path = _as_path(
             os.getenv("SPOTIFY_TOKEN_CACHE_PATH"),
             self.data_dir / "spotify_tokens.json",
@@ -125,6 +127,7 @@ class AppSettings:
         self.reports_dir = self.reports_dir.resolve()
         self.playwright_state_dir = self.playwright_state_dir.resolve()
         self.sqlite_path = self.sqlite_path.resolve()
+        self.local_library_index_path = self.local_library_index_path.resolve()
         self.spotify_token_cache_path = self.spotify_token_cache_path.resolve()
 
     def model_dump(self) -> dict[str, object]:
